@@ -35,6 +35,19 @@ It types Claude Code's own `/rename` and `/color` into each chat's Terminal tab 
 
 A chat that is not ready is tried again every 15 seconds for 10 minutes, then reported as not done. A chat you set to `/color default` counts as coloured.
 
+## Good to know
+
+- **Installing while chats are open:** Claude Code asks each open chat "Turn on the plugin tidy-chats@...? It was installed while this session was open." Pick "Turn it on" to get `/tidy` in that chat, or run `/reload-plugins` there later. Chats you open after installing have it straight away.
+- **It stays out of the conversation.** `/tidy` writes nothing into the chat you type it in, so that chat's Claude never sees it and carries on with what it was doing. Its notes are toasts in the corner.
+- **It never waits.** Typed mid-reply, it runs at once; it does not queue behind the reply.
+- **One run at a time.** A second `/tidy` while one is working says so and leaves the first to finish.
+- **Its own files** live in `~/.claude/tidy/`: `last.json` (what the last run did), `log.txt`, and a lock while it runs.
+- **See the plan without typing anything:** `python3 -I worker/tidy-chats.py --dry-run` from the plugin's folder.
+
+## Tested
+
+On macOS with Terminal and Claude Code 2.1.337: typed into a chat in the middle of a reply, `/tidy` ran at once (the reply was still going), its first run named 2 chats and coloured 7: eight of those changes landed within 6 seconds, and the last waited for a chat with a message queued and went in when that chat finished. Chats with text half-typed or a question open were left alone. The tests break each safety rule on purpose and fail when it is gone.
+
 ## Needs
 
 - macOS and the built-in Terminal app (tabs are reached with AppleScript; iTerm, tmux, VS Code and the desktop app are left alone)
