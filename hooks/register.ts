@@ -1,5 +1,9 @@
-import type { Register } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
 
+// Also, on its own: once Claude has given a chat its 3rd reply, a chat with no name or no
+// colour gives itself the missing ones (his call, 6 Dec 2026: not at the start, after a few
+// replies, cheaply). It runs Claude Code's own /rename and /color in that chat, no typing.
+//
 // /tidy: runs at once, even mid-turn (immediate). It starts worker/tidy.py in the
 // background, which types /rename and /color into every open chat that lacks a name or a
 // colour. What it says goes in toasts, not in the command's output: an output row is shown
@@ -8,9 +12,59 @@ const PYTHONS = ['/opt/homebrew/bin/python3', '/usr/local/bin/python3', '/usr/bi
 const WATCH_MS = 11 * 60 * 1000
 const EVERY_MS = 5000
 
+const AFTER_REPLIES = 3
+
 type Status = { started?: number; finished?: number | null; line?: string | null }
+type SelfPlan = { rename?: string; color?: string }
+
+async function findPython($: EngineInterface): Promise<string> {
+  for (const p of PYTHONS) {
+    try {
+      await $.fs.stat(p)
+      return p
+    } catch {
+      // not here; try the next
+    }
+  }
+  return ''
+}
+
+// This chat already has its name and colour (or never gets them): stop checking.
+let settled = false
+let checking = false
+
+async function tidySelf($: EngineInterface): Promise<void> {
+  if (settled || checking) return
+  checking = true
+  try {
+    if ((await $.session.turns()) < AFTER_REPLIES) return
+    const python = await findPython($)
+    if (!python) {
+      settled = true
+      return
+    }
+    const sid = await $.session.id()
+    const r = await $.process.run([python, '-I', `${$.plugin.root}/worker/tidy.py`, '--self', sid], {
+      timeoutMs: 15000,
+    })
+    const plan = JSON.parse(r.stdout.trim() || '{}') as SelfPlan
+    if (plan.rename) await $.command.run({ command: 'rename', args: plan.rename })
+    if (plan.color) await $.command.run({ command: 'color', args: plan.color })
+    settled = true
+  } catch {
+    // try again after the next reply
+  } finally {
+    checking = false
+  }
+}
 
 export const register: Register = on => {
+  on('turn.complete', async ($, e, next) => {
+    const done = await next(e)
+    if (!e.agentId && !settled) $.clock.after(1000, () => void tidySelf($))
+    return done
+  })
+
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'tidy',
@@ -22,16 +76,7 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'tidy' }, async $ => {
-    let python = ''
-    for (const p of PYTHONS) {
-      try {
-        await $.fs.stat(p)
-        python = p
-        break
-      } catch {
-        // not here; try the next
-      }
-    }
+    const python = await findPython($)
     if (!python) {
       $.ui.toast('Tidy needs python3 (Homebrew or the Xcode command line tools).', { timeoutMs: 8000 })
       return {}

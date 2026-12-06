@@ -19,6 +19,7 @@ chats, picked at random between equals.
 
   tidy.py --detach      plan, print one line, do the typing in the background
   tidy.py --dry-run     print the plan only, type nothing
+  tidy.py --self <id>   what that one chat lacks, as JSON (the chat then sets it itself)
 """
 import glob
 import json
@@ -285,16 +286,44 @@ def pick_colours(used, count, rng=random):
     return out
 
 
-def make_plan(rng=random):
-    """What to type where. Returns (actions, notes, chats in Terminal tabs)."""
-    live = agents()
-    ttys = terminal_ttys()
-    actions, notes, chats = [], [], []
+def open_chats(live=None):
+    """Every open interactive chat with its name, Claude's title, colour and tty."""
+    live = agents() if live is None else live
+    chats = []
     for sid, a in live.items():
         tty, _ = proc(a.get("pid"))
         custom, title, colour = chat_state(sid)
         chats.append({"sid": sid, "pid": a.get("pid"), "tty": tty, "custom": custom, "title": title,
                       "colour": colour, "label": custom or (shorten(title) if title else a.get("name") or sid[:8])})
+    return chats
+
+
+def self_plan(sid, rng=random):
+    """For one chat that tidies itself: {"rename": name, "color": colour}, only what it lacks.
+
+    Used after the chat's own reply (no typing into tabs, works in any terminal).
+    A chat that is not an open interactive one (a script, a bot run) gets nothing.
+    """
+    chats = open_chats()
+    me = next((c for c in chats if c["sid"] == sid), None)
+    if not me:
+        return {}
+    others = [c for c in chats if c["sid"] != sid]
+    out = {}
+    if not me["custom"] and me["title"]:
+        name = unique_name(me["title"], [c["custom"] for c in others if c["custom"]])
+        if name:
+            out["rename"] = name
+    if not me["colour"]:
+        out["color"] = pick_colours([c["colour"] for c in others if c["colour"]], 1, rng)[0]
+    return out
+
+
+def make_plan(rng=random):
+    """What to type where. Returns (actions, notes, chats in Terminal tabs)."""
+    ttys = terminal_ttys()
+    actions, notes = [], []
+    chats = open_chats()
     used = [c["colour"] for c in chats if c["colour"]]
     taken = [c["custom"] for c in chats if c["custom"]]
     in_tabs = [c for c in chats if c["tty"] in ttys]
@@ -453,6 +482,11 @@ def final_line(done, skipped):
 
 def main():
     args = sys.argv[1:]
+    if "--self" in args:
+        i = args.index("--self")
+        sid = args[i + 1] if i + 1 < len(args) else ""
+        print(json.dumps(self_plan(sid) if re.fullmatch(r"[0-9A-Za-z_-]{8,64}", sid) else {}))
+        return 0
     if "--dry-run" in args:
         actions, notes, total = make_plan()
         print(summary_line(actions, total))

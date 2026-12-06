@@ -87,6 +87,19 @@ check("untitled noted", any("no usable title" in n for n in notes), True)
 check("total in tabs", total, 5)
 check("/color default is his choice", any(a["sid"] == "s-default" for a in actions), False)
 
+# One chat tidying itself after its replies: only what it lacks, never a name another chat has.
+me = tidy.self_plan("s-bare", random.Random(3))
+check("self: bare chat gets both", sorted(me), ["color", "rename"])
+check("self: name from its title", me["rename"], "Refactor payment")
+check("self: colour not one in use", me["color"] in ("orange",), False)
+check("self: named and coloured gets nothing", tidy.self_plan("s-named-coloured"), {})
+check("self: named chat only gets a colour", sorted(tidy.self_plan("s-named")), ["color"])
+check("self: /color default kept", tidy.self_plan("s-default"), {})
+check("self: unknown chat gets nothing", tidy.self_plan("s-gone"), {})
+fake["s-twin"] = ("/dev/ttys6", ("Refactor payment", "Refactor payment retry logic for checkout", "red"))
+check("self: unique against other chats", tidy.self_plan("s-bare", random.Random(3))["rename"], "Refactor payment retry logic")
+del fake["s-twin"]
+
 if FAILS:
     print("\n".join(FAILS))
     sys.exit(1)

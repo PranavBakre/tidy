@@ -25,7 +25,13 @@ Type `/tidy` and press Enter, in any chat, at any time. It runs at once, even mi
 - **Names** are a short form (about 18 characters) of the title Claude Code already gave the chat, e.g. "Refactor payment retry logic for checkout" becomes "Refactor payment". Names are kept unique across open chats.
 - **Colours** are the eight `/color` choices, least-used first, random between equals, so open chats look different.
 
-## How it works, and what it will not do
+## New chats tidy themselves
+
+You do not have to type anything for new chats. Once Claude has given a chat its **3rd reply**, a chat that has no name or no colour gives itself the missing ones, using the same rules (Claude's own title, kept unique; the least-used colour). Quick one- or two-question chats are left as they are. It costs nothing extra: no AI call, just Claude's own title and a quick look at the other open chats. You will see two short lines in that chat, as if you had typed them: `/rename <name>` and `/color <colour>`.
+
+Why after the 3rd reply and not at the start: a chat usually starts with a question, not a project name. Claude writes its title for the chat from that first question during its first reply, and in practice that title does not change later, so waiting costs nothing in quality and keeps throwaway chats untouched. To change the number, edit `AFTER_REPLIES` in `hooks/register.ts`.
+
+## How `/tidy` works, and what it will not do
 
 It types Claude Code's own `/rename` and `/color` into each chat's Terminal tab (both run instantly, even in a busy chat), then checks the chat saved the change. To stay out of your way it types only when:
 
@@ -46,7 +52,7 @@ A chat that is not ready is tried again every 15 seconds for 10 minutes, then re
 
 ## Tested
 
-On macOS with Terminal and Claude Code 2.1.337: typed into a chat in the middle of a reply, `/tidy` ran at once (the reply was still going), its first run named 2 chats and coloured 7: eight of those changes landed within 6 seconds, and the last waited for a chat with a message queued and went in when that chat finished. Chats with text half-typed or a question open were left alone. The tests break each safety rule on purpose and fail when it is gone.
+On macOS with Terminal and Claude Code 2.1.337: typed into a chat in the middle of a reply, `/tidy` ran at once (the reply was still going), its first run named 2 chats and coloured 7: eight of those changes landed within 6 seconds, and the last waited for a chat with a message queued and went in when that chat finished. Chats with text half-typed or a question open were left alone. A new test chat had no name or colour after replies 1 and 2, named and coloured itself right after reply 3, and its Claude carried on without remarking on it. The tests break each safety rule on purpose and fail when it is gone.
 
 ## Needs
 
@@ -58,8 +64,8 @@ The first run may ask macOS to let Terminal control Terminal; allow it.
 
 ## Files
 
-- `hooks/register.ts` registers `/tidy`, starts the worker, shows the notes
-- `worker/tidy.py` finds the chats, plans, types and checks (`--dry-run` prints the plan and types nothing)
+- `hooks/register.ts` registers `/tidy`, starts the worker, shows the notes, and tidies a chat after its 3rd reply
+- `worker/tidy.py` finds the chats, plans, types and checks (`--dry-run` prints the plan and types nothing; `--self <chat id>` says what one chat lacks)
 - `tests/test_tidy.py` checks the safety rules: `python3 -I tests/test_tidy.py`
 
 ## License
