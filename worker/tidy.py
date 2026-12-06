@@ -17,8 +17,8 @@ Names: a short form (18 characters or so) of Claude's own title for the chat, ma
 unique among the open chats. Colours: the least-used of the eight among the open
 chats, picked at random between equals.
 
-  tidy-chats.py --detach   plan, print one line, do the typing in the background
-  tidy-chats.py --dry-run  print the plan only, type nothing
+  tidy.py --detach      plan, print one line, do the typing in the background
+  tidy.py --dry-run     print the plan only, type nothing
 """
 import glob
 import json

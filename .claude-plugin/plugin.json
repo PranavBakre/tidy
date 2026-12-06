@@ -1,7 +1,9 @@
 {
-  "name": "tidy-chats",
-  "version": "0.2.0",
+  "name": "tidy",
+  "version": "0.3.0",
   "description": "/tidy: names and colours your open Claude Code chats in the background, leaving the ones that already have them",
-  "author": { "name": "Udayan Walvekar" },
+  "author": {
+    "name": "Udayan Walvekar"
+  },
   "license": "MIT"
 }

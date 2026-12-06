@@ -1,4 +1,4 @@
-# tidy-chats
+# tidy
 
 `/tidy` for Claude Code: gives every open chat a short name and its own `/color`, in the background, without waiting for the chat you type it in.
 
@@ -9,13 +9,13 @@ If you run many Claude Code chats in Terminal tabs, they end up with long or mea
 At the prompt of a Claude Code terminal session:
 
 ```
-/plugin install tidy-chats --marketplace udayanwalvekar/tidy-chats
+/plugin install tidy --marketplace udayanwalvekar/tidy
 ```
 
 Answer `y` to add the marketplace, then pick a scope (user scope = every chat). From a shell:
 
 ```
-claude plugin install tidy-chats --marketplace udayanwalvekar/tidy-chats
+claude plugin install tidy --marketplace udayanwalvekar/tidy
 ```
 
 ## Use
@@ -37,12 +37,12 @@ A chat that is not ready is tried again every 15 seconds for 10 minutes, then re
 
 ## Good to know
 
-- **Installing while chats are open:** Claude Code asks each open chat "Turn on the plugin tidy-chats@...? It was installed while this session was open." Pick "Turn it on" to get `/tidy` in that chat, or run `/reload-plugins` there later. Chats you open after installing have it straight away.
+- **Installing while chats are open:** Claude Code asks each open chat "Turn on the plugin tidy@...? It was installed while this session was open." Pick "Turn it on" to get `/tidy` in that chat, or run `/reload-plugins` there later. Chats you open after installing have it straight away.
 - **It stays out of the conversation.** `/tidy` writes nothing into the chat you type it in, so that chat's Claude never sees it and carries on with what it was doing. Its notes are toasts in the corner.
 - **It never waits.** Typed mid-reply, it runs at once; it does not queue behind the reply.
 - **One run at a time.** A second `/tidy` while one is working says so and leaves the first to finish.
 - **Its own files** live in `~/.claude/tidy/`: `last.json` (what the last run did), `log.txt`, and a lock while it runs.
-- **See the plan without typing anything:** `python3 -I worker/tidy-chats.py --dry-run` from the plugin's folder.
+- **See the plan without typing anything:** `python3 -I worker/tidy.py --dry-run` from the plugin's folder.
 
 ## Tested
 
@@ -59,8 +59,8 @@ The first run may ask macOS to let Terminal control Terminal; allow it.
 ## Files
 
 - `hooks/register.ts` registers `/tidy`, starts the worker, shows the notes
-- `worker/tidy-chats.py` finds the chats, plans, types and checks (`--dry-run` prints the plan and types nothing)
-- `tests/test_tidy_chats.py` checks the safety rules: `python3 -I tests/test_tidy_chats.py`
+- `worker/tidy.py` finds the chats, plans, types and checks (`--dry-run` prints the plan and types nothing)
+- `tests/test_tidy.py` checks the safety rules: `python3 -I tests/test_tidy.py`
 
 ## License
 

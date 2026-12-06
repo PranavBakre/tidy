@@ -1,7 +1,13 @@
 {
-  "name": "tidy-chats",
-  "owner": { "name": "Udayan Walvekar" },
+  "name": "tidy",
+  "owner": {
+    "name": "Udayan Walvekar"
+  },
   "plugins": [
-    { "name": "tidy-chats", "source": "./", "description": "/tidy: names and colours your open Claude Code chats in the background" }
+    {
+      "name": "tidy",
+      "source": "./",
+      "description": "/tidy: names and colours your open Claude Code chats in the background"
+    }
   ]
 }

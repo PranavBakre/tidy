@@ -1,6 +1,6 @@
 import type { Register } from 'claude-code'
 
-// /tidy: runs at once, even mid-turn (immediate). It starts worker/tidy-chats.py in the
+// /tidy: runs at once, even mid-turn (immediate). It starts worker/tidy.py in the
 // background, which types /rename and /color into every open chat that lacks a name or a
 // colour. What it says goes in toasts, not in the command's output: an output row is shown
 // only when the turn ends, and the chat's model reads it (seen 6 Dec 2026).
@@ -40,7 +40,7 @@ export const register: Register = on => {
     let first = ''
     let statusPath = ''
     try {
-      const r = await $.process.run([python, '-I', `${$.plugin.root}/worker/tidy-chats.py`, '--detach'], {
+      const r = await $.process.run([python, '-I', `${$.plugin.root}/worker/tidy.py`, '--detach'], {
         timeoutMs: 20000,
       })
       const lines = r.stdout.trim().split('\n')

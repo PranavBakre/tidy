@@ -1,4 +1,4 @@
-"""Tests for the /tidy worker's guards. Run: python3 -I tests/test_tidy_chats.py
+"""Tests for the /tidy worker's guards. Run: python3 -I tests/test_tidy.py
 
 No Terminal, no chats touched: screens are fake text, the plan reads fake chats.
 """
@@ -8,7 +8,7 @@ import random
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-spec = importlib.util.spec_from_file_location("tidy", os.path.join(HERE, "..", "worker", "tidy-chats.py"))
+spec = importlib.util.spec_from_file_location("tidy", os.path.join(HERE, "..", "worker", "tidy.py"))
 tidy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tidy)
 
