@@ -1,0 +1,516 @@
+#!/usr/bin/env -S python3 -I
+"""/tidy worker: a short name and a /color for every open Claude Code chat in macOS Terminal.
+
+A chat that already has a name keeps it (a /rename, --name, or an earlier tidy), and a
+chat that already has a colour keeps it (/color default counts as a choice). Only the
+missing ones are filled in.
+
+How: Claude Code's own /rename and /color are typed into that chat's Terminal tab
+(AppleScript `do script`, the tab found by its tty at the moment of typing). Both are
+built-in "immediate" commands, so they apply at once even while the chat is busy.
+Typing happens only when Claude is the tab's foreground program and its input box is
+the bottom-most thing on screen and empty on two reads a second apart: never over
+half-typed text, never into a question or a permission dialog. A chat that is not
+ready is tried again every 15 s for 10 minutes.
+
+Names: a short form (18 characters or so) of Claude's own title for the chat, made
+unique among the open chats. Colours: the least-used of the eight among the open
+chats, picked at random between equals.
+
+  tidy-chats.py --detach   plan, print one line, do the typing in the background
+  tidy-chats.py --dry-run  print the plan only, type nothing
+"""
+import glob
+import json
+import os
+import random
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+CONFIG = os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")
+PROJECTS = os.path.join(CONFIG, "projects")
+STATE = os.path.join(CONFIG, "tidy")
+STATUS = os.path.join(STATE, "last.json")
+LOCK = os.path.join(STATE, "run.lock")
+LOG = os.path.join(STATE, "log.txt")
+OSA = "/usr/bin/osascript"
+PS = "/bin/ps"
+
+COLOURS = ["red", "blue", "green", "yellow", "purple", "orange", "pink", "cyan"]
+TAIL = 4 * 1024 * 1024
+RETRY_FOR = 600
+RETRY_EVERY = 15
+VERIFY_FOR = 5.0
+SETTLE = 1.0     # two empty reads this far apart before typing
+MAX_TYPES = 2    # never type the same command into one chat more than twice
+MAX_FOOTER = 12  # lines Claude Code draws under its input box (mode line, agents)
+
+RULE_EDGE = re.compile(r"^\s*[─━]{3}.*[─━]\s*$")
+DIALOG = re.compile(r"^\s*(\d+\.|[›>»])\s|Do you want|Esc to cancel|Enter to (confirm|select)")
+# Grey hints Claude Code shows in an EMPTY box (not anyone's typing).
+HINTS = {"Press up to edit queued messages"}
+
+
+class _Rule:
+    """A border of the input box: a line of ─, maybe with the chat's name set in it (── billing ─)."""
+
+    @staticmethod
+    def match(line):
+        return bool(RULE_EDGE.match(line)) and sum(ch in "─━" for ch in line) >= 20
+
+
+RULE = _Rule()
+
+
+# ---------- names ----------
+
+MAX = 18  # ten tabs side by side show about 20 characters each
+SKIP = {
+    "a", "an", "the", "and", "or", "of", "for", "to", "with", "on", "in",
+    "at", "by", "from", "into", "about", "via", "vs", "&", "-", "+",
+}
+
+
+def shorten(title, limit=MAX):
+    """Keep the leading meaningful words of a title, at most `limit` characters."""
+    words = [w for w in title.split() if w.lower().strip(",:;") not in SKIP]
+    name = ""
+    for word in words:
+        word = word.strip(",:;")
+        candidate = f"{name} {word}".strip()
+        if len(candidate) > limit:
+            break
+        name = candidate
+    if not name and words:
+        return words[0][: limit - 1] + "…"
+    kept = name.split()
+    if len(kept) == 1 and len(words) > 1 and len(f"{name} {words[1]}") <= limit + 6:
+        name = f"{name} {words[1]}"  # one word says too little; the tab trims the end
+    return name
+
+
+def clean_name(name):
+    return re.sub(r'[\x00-\x1f"\\]', "", name).strip()
+
+
+def unique_name(title, taken):
+    """A short name for `title` that no other open chat has (Claude Code refuses duplicates)."""
+    low = {t.lower() for t in taken}
+    for limit in (MAX, MAX + 10):
+        name = clean_name(shorten(title, limit))
+        if name and name.lower() not in low:
+            return name
+    base = clean_name(shorten(title))
+    if not base:
+        return ""
+    for n in range(2, 10):
+        if f"{base} {n}".lower() not in low:
+            return f"{base} {n}"
+    return ""
+
+
+# ---------- reading ----------
+
+def run(argv, timeout=15):
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def find_claude():
+    for c in (shutil.which("claude"), "~/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"):
+        if c and os.access(os.path.expanduser(c), os.X_OK):
+            return os.path.expanduser(c)
+    return "claude"
+
+
+CLAUDE = find_claude()
+
+
+def agents():
+    """Open interactive chats: {sessionId: {pid, status, ...}}."""
+    try:
+        rows = json.loads(run([CLAUDE, "agents", "--json"]) or "[]")
+    except ValueError:
+        return {}
+    return {r["sessionId"]: r for r in rows if r.get("kind") == "interactive" and r.get("sessionId")}
+
+
+def proc(pid):
+    """(tty, is the foreground program of that tty) for a process."""
+    out = run([PS, "-o", "tty=,stat=", "-p", str(pid)]).split()
+    if len(out) < 2 or out[0] in ("??", "-"):
+        return None, False
+    return f"/dev/{out[0]}", "+" in out[1]
+
+
+def transcript(sid):
+    hits = glob.glob(os.path.join(PROJECTS, "*", f"{sid}.jsonl"))
+    return hits[0] if hits else None
+
+
+def chat_state(sid):
+    """(name it was given, Claude's own title, colour) from the end of its transcript."""
+    path = transcript(sid)
+    custom = title = colour = None
+    if path:
+        try:
+            with open(path, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                f.seek(max(0, f.tell() - TAIL))
+                chunk = f.read().decode("utf-8", "replace")
+        except OSError:
+            chunk = ""
+        for line in chunk.splitlines():
+            if '"type":"custom-title"' in line or '"type":"ai-title"' in line or '"type":"agent-color"' in line:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue  # the first line of a tail read can be cut
+                if e.get("type") == "custom-title" and e.get("customTitle"):
+                    custom = e["customTitle"]
+                elif e.get("type") == "ai-title" and e.get("aiTitle"):
+                    title = e["aiTitle"]
+                elif e.get("type") == "agent-color" and e.get("agentColor"):
+                    colour = e["agentColor"]
+        side = os.path.join(os.path.dirname(path), sid, "custom-title.json")
+        try:
+            with open(side) as f:
+                custom = json.load(f).get("customTitle") or custom
+        except (OSError, ValueError):
+            pass
+    return custom, title, colour
+
+
+# One script for both jobs, the tab looked up by its tty each time (tabs move and close).
+TAB_SCRIPT = '''on run argv
+set want to item 1 of argv
+tell application "Terminal"
+repeat with w in windows
+set wid to id of w
+repeat with i from 1 to count of tabs of w
+if tty of tab i of window id wid is want then
+if (count of argv) is 1 then return contents of tab i of window id wid
+do script (item 2 of argv) in tab i of window id wid
+return "TYPED"
+end if
+end repeat
+end repeat
+end tell
+return "NO-TAB"
+end run'''
+
+
+def terminal_ttys():
+    """Every tty that has a Terminal tab."""
+    script = '''tell application "Terminal"
+set out to ""
+repeat with w in windows
+repeat with i from 1 to count of tabs of w
+set out to out & (tty of tab i of w) & linefeed
+end repeat
+end repeat
+return out
+end tell'''
+    return set(run([OSA, "-e", script]).split())
+
+
+def screen(tty):
+    out = run([OSA, "-e", TAB_SCRIPT, tty])
+    return None if out.strip() == "NO-TAB" else out
+
+
+def type_into(tty, text):
+    return run([OSA, "-e", TAB_SCRIPT, tty, text]).strip() == "TYPED"
+
+
+def box_is_empty(text):
+    """True only when Claude's input box is the bottom-most thing on screen and holds nothing.
+
+    The box is a line starting with ❯ between two rules. The LAST ❯ on screen must be
+    that box (a dialog's own ❯ further down means a question is open), and under it
+    may only come Claude's short footer, nothing that looks like a dialog.
+    """
+    if not text:
+        return False
+    lines = text.rstrip("\n").split("\n")
+    prompts = [i for i, line in enumerate(lines) if line.lstrip().startswith("❯")]
+    if not prompts:
+        return False
+    p = prompts[-1]
+    if p == 0 or not RULE.match(lines[p - 1]):
+        return False
+    body = [lines[p].lstrip()[1:]]
+    q = p + 1
+    while q < len(lines) and not RULE.match(lines[q]):
+        body.append(lines[q])
+        q += 1
+    if q >= len(lines):
+        return False  # no closing rule: not the box
+    footer = [line for line in lines[q + 1:] if line.strip()]
+    if len(footer) > MAX_FOOTER or any(DIALOG.search(line) for line in footer):
+        return False
+    typed = " ".join(b.replace(" ", " ").strip() for b in body).strip()
+    return not typed or typed in HINTS
+
+
+def ready(act):
+    """Claude in front in that tab, box empty now and still empty a moment later."""
+    _, front = proc(act["pid"])
+    if not front or not box_is_empty(screen(act["tty"])):
+        return False
+    time.sleep(SETTLE)
+    return box_is_empty(screen(act["tty"]))
+
+
+# ---------- deciding ----------
+
+def pick_colours(used, count, rng=random):
+    """`count` colours, each the least used so far (open chats included), random between equals."""
+    tally = {c: 0 for c in COLOURS}
+    for c in used:
+        if c in tally:
+            tally[c] += 1
+    out = []
+    for _ in range(count):
+        low = min(tally.values())
+        c = rng.choice([k for k, v in tally.items() if v == low])
+        tally[c] += 1
+        out.append(c)
+    return out
+
+
+def make_plan(rng=random):
+    """What to type where. Returns (actions, notes, chats in Terminal tabs)."""
+    live = agents()
+    ttys = terminal_ttys()
+    actions, notes, chats = [], [], []
+    for sid, a in live.items():
+        tty, _ = proc(a.get("pid"))
+        custom, title, colour = chat_state(sid)
+        chats.append({"sid": sid, "pid": a.get("pid"), "tty": tty, "custom": custom, "title": title,
+                      "colour": colour, "label": custom or (shorten(title) if title else a.get("name") or sid[:8])})
+    used = [c["colour"] for c in chats if c["colour"]]
+    taken = [c["custom"] for c in chats if c["custom"]]
+    in_tabs = [c for c in chats if c["tty"] in ttys]
+    for c in chats:
+        if c not in in_tabs and (not c["custom"] or not c["colour"]):
+            notes.append(f"{c['label']}: not in a Terminal tab, left alone")
+    for c in in_tabs:
+        if c["custom"]:
+            continue
+        name = unique_name(c["title"], taken) if c["title"] else ""
+        if not name:
+            notes.append(f"{c['label']}: no usable title from Claude yet, not renamed")
+            continue
+        taken.append(name)
+        actions.append({"sid": c["sid"], "pid": c["pid"], "tty": c["tty"], "cmd": "rename",
+                        "value": name, "label": c["label"]})
+    need = [c for c in in_tabs if not c["colour"]]
+    for c, colour in zip(need, pick_colours(used, len(need), rng)):
+        actions.append({"sid": c["sid"], "pid": c["pid"], "tty": c["tty"], "cmd": "color",
+                        "value": colour, "label": c["label"]})
+    return actions, notes, len(in_tabs)
+
+
+# ---------- typing ----------
+
+def landed(act):
+    end = time.time() + VERIFY_FOR
+    while time.time() < end:
+        custom, _, colour = chat_state(act["sid"])
+        if act["cmd"] == "rename" and custom == act["value"]:
+            return True
+        if act["cmd"] == "color" and colour == act["value"]:
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def describe(act):
+    return f"{act['label']}: {'name' if act['cmd'] == 'rename' else 'colour'} {act['value']}"
+
+
+def execute(actions, log=print):
+    done, skipped = [], []
+    pending = [dict(a, typed=0) for a in actions]
+    end = time.time() + RETRY_FOR
+    while pending:
+        live, left = agents(), []
+        for act in pending:
+            what = describe(act)
+            if act["sid"] not in live:
+                skipped.append(f"{what} (chat closed)")
+                continue
+            custom, _, colour = chat_state(act["sid"])
+            if (act["cmd"] == "rename" and custom) or (act["cmd"] == "color" and colour):
+                continue  # someone named or coloured it meanwhile: theirs stands
+            if act["typed"] >= MAX_TYPES:
+                skipped.append(f"{what} (typed twice, did not take)")
+                continue
+            if not ready(act):
+                left.append(act)
+                continue
+            if not type_into(act["tty"], f"/{act['cmd']} {act['value']}"):
+                skipped.append(f"{what} (its tab is gone)")
+                continue
+            act["typed"] += 1
+            if landed(act):
+                done.append(what)
+                log(f"{time.strftime('%H:%M:%S')} done {what}")
+            else:
+                left.append(act)
+        pending = left
+        if pending and time.time() >= end:
+            skipped += [f"{describe(a)} (never free: busy typing, a question on screen, or not taking it)"
+                        for a in pending]
+            break
+        if pending:
+            time.sleep(RETRY_EVERY)
+    return done, skipped
+
+
+# ---------- running ----------
+
+def write_status(**fields):
+    os.makedirs(STATE, exist_ok=True)
+    tmp = STATUS + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(fields, f)
+    os.replace(tmp, STATUS)
+
+
+def lock_is_live():
+    try:
+        age = time.time() - os.path.getmtime(LOCK)
+        pid = int(open(LOCK).read().strip() or 0)
+    except (OSError, ValueError):
+        return False
+    if age > RETRY_FOR + 180 or pid <= 0:
+        return False  # left behind by a run that was killed (or a restart reused its number)
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def take_lock():
+    """Atomically become the one run; False if another run is live."""
+    os.makedirs(STATE, exist_ok=True)
+    for _ in range(2):
+        try:
+            fd = os.open(LOCK, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError:
+            if lock_is_live():
+                return False
+            try:
+                os.remove(LOCK)
+            except OSError:
+                pass
+            continue
+        os.write(fd, str(os.getpid()).encode())
+        os.close(fd)
+        return True
+    return False
+
+
+def drop_lock():
+    try:
+        os.remove(LOCK)
+    except OSError:
+        pass
+
+
+def summary_line(actions, total):
+    names = sum(a["cmd"] == "rename" for a in actions)
+    colours = sum(a["cmd"] == "color" for a in actions)
+    if not actions:
+        return f"Nothing to do: all {total} open chats in Terminal already have a name and a colour."
+    parts = []
+    if names:
+        parts.append(f"naming {names}")
+    if colours:
+        parts.append(f"colouring {colours}")
+    return f"{' and '.join(parts).capitalize()} of your {total} open chats in the background."
+
+
+def final_line(done, skipped):
+    line = f"Tidy finished: {len(done)} set"
+    if done:
+        line += " (" + "; ".join(done) + ")"
+    if skipped:
+        line += ". Not done: " + "; ".join(skipped)
+    return line + "."
+
+
+def main():
+    args = sys.argv[1:]
+    if "--dry-run" in args:
+        actions, notes, total = make_plan()
+        print(summary_line(actions, total))
+        for a in actions:
+            print(f"  {a['label']} ({a['tty']}): /{a['cmd']} {a['value']}")
+        for n in notes:
+            print(f"  note: {n}")
+        return 0
+    if not take_lock():
+        print("Tidy is already running; it will finish on its own.")
+        print(f"status={STATUS}")
+        return 0
+    try:
+        actions, notes, total = make_plan()
+        started = time.time()
+        line = summary_line(actions, total)
+        write_status(started=started, finished=None if actions else started, line=None)
+        print(line)
+        print(f"status={STATUS}", flush=True)
+    except BaseException:
+        drop_lock()
+        raise
+    if not actions:
+        drop_lock()
+        return 0
+    if "--detach" in args:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if os.fork() > 0:
+            os.wait()
+            return 0
+        os.setsid()
+        if os.fork() > 0:
+            os._exit(0)
+        out = os.open(LOG, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+        nul = os.open(os.devnull, os.O_RDONLY)
+        os.dup2(nul, 0)
+        os.dup2(out, 1)
+        os.dup2(out, 2)
+        with open(LOCK, "w") as f:
+            f.write(str(os.getpid()))  # the lock now names the process doing the work
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda *_: sys.exit(1))
+    line = "Tidy stopped before it finished."
+    done, skipped = [], []
+    try:
+        print(f"{time.strftime('%H:%M:%S')} plan: " + json.dumps(actions), flush=True)
+        done, skipped = execute(actions, log=lambda s: print(s, flush=True))
+        line = final_line(done, skipped)
+        print(line, flush=True)
+    except Exception as e:  # never leave the status unfinished: the toast waits on it
+        line = f"Tidy stopped: {type(e).__name__}: {e}"
+        print(line, flush=True)
+    finally:
+        write_status(started=started, finished=time.time(), line=line, done=done, skipped=skipped + notes)
+        drop_lock()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
