@@ -8,11 +8,15 @@ import type { EngineInterface, Register } from 'claude-code'
 // background, which types /rename and /color into every open chat that lacks a name or a
 // colour. What it says goes in toasts, not in the command's output: an output row is shown
 // only when the turn ends, and the chat's model reads it (seen 6 Dec 2026).
+//
+// A chat outside Terminal (Ghostty, iTerm, tmux) can't be typed into safely, so the worker
+// leaves its share in a mailbox file; every chat watches that file and sets its own share.
 const PYTHONS = ['/opt/homebrew/bin/python3', '/usr/local/bin/python3', '/usr/bin/python3']
 const WATCH_MS = 11 * 60 * 1000
 const EVERY_MS = 5000
 
 const AFTER_REPLIES = 3
+const MAIL_EVERY_MS = 3000
 
 type Status = { started?: number; finished?: number | null; line?: string | null }
 type SelfPlan = { rename?: string; color?: string }
@@ -58,6 +62,49 @@ async function tidySelf($: EngineInterface): Promise<void> {
   }
 }
 
+// Look at the mailbox only when it changes; apply this chat's share once per change.
+let mailbox = ''
+let mailSeen = 0
+let mailBusy = false
+let watching = false
+
+async function checkMail($: EngineInterface, python: string): Promise<void> {
+  if (mailBusy) return
+  mailBusy = true
+  try {
+    const { mtimeMs } = await $.fs.stat(mailbox)
+    if (mtimeMs === mailSeen) return
+    const sid = await $.session.id()
+    const r = await $.process.run([python, '-I', `${$.plugin.root}/worker/tidy.py`, '--mail', sid], {
+      timeoutMs: 15000,
+    })
+    const share = JSON.parse(r.stdout.trim() || '{}') as SelfPlan
+    mailSeen = mtimeMs
+    if (share.rename) await $.command.run({ command: 'rename', args: share.rename })
+    if (share.color) await $.command.run({ command: 'color', args: share.color })
+  } catch {
+    // no mailbox (no run going), or this look failed: the next tick looks again
+  } finally {
+    mailBusy = false
+  }
+}
+
+async function watchMail($: EngineInterface): Promise<void> {
+  if (watching) return
+  watching = true
+  const python = await findPython($)
+  if (!python) return
+  try {
+    const r = await $.process.run([python, '-I', `${$.plugin.root}/worker/tidy.py`, '--where'], {
+      timeoutMs: 15000,
+    })
+    mailbox = r.stdout.trim()
+  } catch {
+    return
+  }
+  if (mailbox) $.clock.every(MAIL_EVERY_MS, () => void checkMail($, python))
+}
+
 export const register: Register = on => {
   on('turn.complete', async ($, e, next) => {
     const done = await next(e)
@@ -72,6 +119,7 @@ export const register: Register = on => {
       immediate: true,
       isTerminalOnly: true,
     })
+    $.clock.after(1000, () => void watchMail($))
     return next(e)
   })
 
