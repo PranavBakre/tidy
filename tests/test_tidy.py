@@ -76,6 +76,7 @@ fake = {
 tidy.agents = lambda: {sid: {"pid": i, "name": sid} for i, sid in enumerate(fake)}
 tidy.proc = lambda pid: (list(fake.values())[pid][0], True)
 tidy.chat_state = lambda sid: fake[sid][1]
+real_ttys = tidy.terminal_ttys
 tidy.terminal_ttys = lambda: {"/dev/ttys1", "/dev/ttys2", "/dev/ttys3", "/dev/ttys4", "/dev/ttys5"}
 actions, notes, total = tidy.make_plan(random.Random(2))
 got = sorted((a["sid"], a["cmd"]) for a in actions)
@@ -105,6 +106,8 @@ check("mail: its share", tidy.mail_plan("s-no-tab"), {a["cmd"]: a["value"] for a
 check("mail: another chat's share is not its", tidy.mail_plan("s-bare"), {})
 fake["s-no-tab"] = ("/dev/ttys9", ("mine", "Chat bot bridge", None))
 check("mail: named meanwhile keeps its name", sorted(tidy.mail_plan("s-no-tab")), ["color"])
+fake["s-no-tab"] = ("/dev/ttys9", (None, "Chat bot bridge", "red"))
+check("mail: coloured meanwhile keeps its colour", sorted(tidy.mail_plan("s-no-tab")), ["rename"])
 fake["s-no-tab"] = ("/dev/ttys9", (None, "Chat bot bridge", None))
 check("mail: a bad id gets nothing", tidy.mail_plan("../x"), {})
 tidy.post_mail(mail, until=tidy.time.time() - 1)
@@ -121,6 +124,16 @@ fake["s-no-tab"] = ("/dev/ttys9", (name_act["value"], "Chat bot bridge", None))
 done, skipped = tidy.execute(mail, log=lambda s: None)
 check("mailbox: landed counts as done", [d.split(":")[1].strip() for d in done], [f"name {name_act['value']}"])
 check("mailbox: not taken is reported", len(skipped) == 1 and "/reload-plugins" in skipped[0], True)
+
+# Terminal not running: no AppleScript at all (it would open Terminal).
+osa = []
+real_run, tidy.run = tidy.run, lambda argv, timeout=15: osa.append(argv) or ("/usr/bin/login\n" if argv[0] == tidy.PS else "")
+check("Terminal not running: no tabs", real_ttys(), set())
+check("Terminal not running: not asked", [a for a in osa if a[0] == tidy.OSA], [])
+tidy.run = lambda argv, timeout=15: ("/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal\n"
+                                     if argv[0] == tidy.PS else "/dev/ttys1\n")
+check("Terminal running: its tabs", real_ttys(), {"/dev/ttys1"})
+tidy.run = real_run
 fake["s-no-tab"] = ("/dev/ttys9", (None, "Chat bot bridge", None))
 check("/color default is his choice", any(a["sid"] == "s-default" for a in actions), False)
 

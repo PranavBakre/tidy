@@ -67,9 +67,11 @@ let mailbox = ''
 let mailSeen = 0
 let mailBusy = false
 let watching = false
+// A command run mid-turn waits for the turn's end, after the person may have set their own.
+let inTurn = false
 
 async function checkMail($: EngineInterface, python: string): Promise<void> {
-  if (mailBusy) return
+  if (mailBusy || inTurn) return
   mailBusy = true
   try {
     const { mtimeMs } = await $.fs.stat(mailbox)
@@ -79,9 +81,9 @@ async function checkMail($: EngineInterface, python: string): Promise<void> {
       timeoutMs: 15000,
     })
     const share = JSON.parse(r.stdout.trim() || '{}') as SelfPlan
-    mailSeen = mtimeMs
     if (share.rename) await $.command.run({ command: 'rename', args: share.rename })
     if (share.color) await $.command.run({ command: 'color', args: share.color })
+    mailSeen = mtimeMs
   } catch {
     // no mailbox (no run going), or this look failed: the next tick looks again
   } finally {
@@ -106,7 +108,13 @@ async function watchMail($: EngineInterface): Promise<void> {
 }
 
 export const register: Register = on => {
+  on('turn.start', async ($, e, next) => {
+    if (!e.agentId) inTurn = true
+    return next(e)
+  })
+
   on('turn.complete', async ($, e, next) => {
+    if (!e.agentId) inTurn = false
     const done = await next(e)
     if (!e.agentId && !settled) $.clock.after(1000, () => void tidySelf($))
     return done

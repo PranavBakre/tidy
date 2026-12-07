@@ -214,8 +214,14 @@ return "NO-TAB"
 end run'''
 
 
+def terminal_running():
+    return any(line.endswith("/Terminal.app/Contents/MacOS/Terminal") for line in run([PS, "-axo", "comm="]).splitlines())
+
+
 def terminal_ttys():
-    """Every tty that has a Terminal tab."""
+    """Every tty that has a Terminal tab; none, without opening Terminal, when it is not running."""
+    if not terminal_running():
+        return set()
     script = '''tell application "Terminal"
 set out to ""
 repeat with w in windows
@@ -394,6 +400,8 @@ def mail_plan(sid):
     if not isinstance(box, dict) or time.time() > float(box.get("until") or 0):
         return {}
     share = (box.get("chats") or {}).get(sid) or {}
+    if not share:
+        return {}
     custom, _, colour = chat_state(sid)
     out = {}
     if isinstance(share.get("rename"), str) and not custom:
@@ -459,7 +467,7 @@ def execute(actions, log=print):
                 left.append(act)
         pending = left
         if pending and time.time() >= end:
-            skipped += [f"{describe(a)} (" + ("the chat did not pick it up: run /reload-plugins in it"
+            skipped += [f"{describe(a)} (" + ("the chat did not set it: busy all along, or it needs /reload-plugins"
                                               if a["via"] == "mailbox" else
                                               "never free: busy typing, a question on screen, or not taking it")
                         + ")" for a in pending]
