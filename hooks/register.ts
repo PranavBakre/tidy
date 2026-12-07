@@ -81,9 +81,9 @@ async function checkMail($: EngineInterface, python: string): Promise<void> {
       timeoutMs: 15000,
     })
     const share = JSON.parse(r.stdout.trim() || '{}') as SelfPlan
-    if (share.rename) await $.command.run({ command: 'rename', args: share.rename })
-    if (share.color) await $.command.run({ command: 'color', args: share.color })
-    mailSeen = mtimeMs
+    if (share.rename && !inTurn) await $.command.run({ command: 'rename', args: share.rename })
+    if (share.color && !inTurn) await $.command.run({ command: 'color', args: share.color })
+    if (!inTurn) mailSeen = mtimeMs
   } catch {
     // no mailbox (no run going), or this look failed: the next tick looks again
   } finally {
