@@ -38,7 +38,7 @@ let settled = false
 let checking = false
 
 async function tidySelf($: EngineInterface): Promise<void> {
-  if (settled || checking) return
+  if (settled || checking || mailBusy) return
   checking = true
   try {
     if ((await $.session.turns()) < AFTER_REPLIES) return
@@ -70,20 +70,42 @@ let watching = false
 // A command run mid-turn waits for the turn's end, after the person may have set their own.
 let inTurn = false
 
+// Between turns, with no background agent and no question open. The session's own state
+// also covers what inTurn misses: a turn already running when the plugin (re)loaded.
+async function idle($: EngineInterface): Promise<boolean> {
+  if (inTurn) return false
+  const status = (await $.session.info()).state?.status
+  return status ? status === 'idle' : true
+}
+
 async function checkMail($: EngineInterface, python: string): Promise<void> {
-  if (mailBusy || inTurn) return
+  if (mailBusy || checking || inTurn) return
   mailBusy = true
   try {
     const { mtimeMs } = await $.fs.stat(mailbox)
-    if (mtimeMs === mailSeen) return
+    if (mtimeMs === mailSeen || !(await idle($))) return
     const sid = await $.session.id()
     const r = await $.process.run([python, '-I', `${$.plugin.root}/worker/tidy.py`, '--mail', sid], {
       timeoutMs: 15000,
     })
     const share = JSON.parse(r.stdout.trim() || '{}') as SelfPlan
-    if (share.rename && !inTurn) await $.command.run({ command: 'rename', args: share.rename })
-    if (share.color && !inTurn) await $.command.run({ command: 'color', args: share.color })
-    if (!inTurn) mailSeen = mtimeMs
+    // Each on its own: a name that fails does not hold back the colour. Anything not set
+    // is looked at again next tick, and --mail then gives only what is still missing.
+    let all = true
+    for (const command of ['rename', 'color'] as const) {
+      const args = share[command]
+      if (!args) continue
+      if (!(await idle($))) {
+        all = false
+        break
+      }
+      try {
+        await $.command.run({ command, args })
+      } catch {
+        all = false
+      }
+    }
+    if (all) mailSeen = mtimeMs
   } catch {
     // no mailbox (no run going), or this look failed: the next tick looks again
   } finally {
@@ -127,7 +149,7 @@ export const register: Register = on => {
       immediate: true,
       isTerminalOnly: true,
     })
-    $.clock.after(1000, () => void watchMail($))
+    if (e.isInteractive) $.clock.after(1000, () => void watchMail($)) // not in -p or SDK runs
     return next(e)
   })
 

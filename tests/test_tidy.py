@@ -97,13 +97,15 @@ check("outside Terminal: not left alone", any("not in a Terminal tab" in n for n
 check("colours across all open chats", len({a["value"] for a in actions if a["cmd"] == "color"}), 4)
 
 # The mailbox: a chat takes only its own share, only while the run lasts, only what it still lacks.
+import shutil
 import tempfile
-tidy.MAILBOX = os.path.join(tempfile.mkdtemp(), "mailbox.json")
+MAILDIR = tempfile.mkdtemp()
+tidy.MAILBOX = os.path.join(MAILDIR, "mailbox.json")
 check("mail: no mailbox", tidy.mail_plan("s-no-tab"), {})
 mail = [a for a in actions if a["via"] == "mailbox"]
 tidy.post_mail(mail, until=tidy.time.time() + 60)
 check("mail: its share", tidy.mail_plan("s-no-tab"), {a["cmd"]: a["value"] for a in mail})
-check("mail: another chat's share is not its", tidy.mail_plan("s-bare"), {})
+check("mail: another chat's share is not its", tidy.mail_plan("s-untitled"), {})
 fake["s-no-tab"] = ("/dev/ttys9", ("mine", "Chat bot bridge", None))
 check("mail: named meanwhile keeps its name", sorted(tidy.mail_plan("s-no-tab")), ["color"])
 fake["s-no-tab"] = ("/dev/ttys9", (None, "Chat bot bridge", "red"))
@@ -124,6 +126,14 @@ fake["s-no-tab"] = ("/dev/ttys9", (name_act["value"], "Chat bot bridge", None))
 done, skipped = tidy.execute(mail, log=lambda s: None)
 check("mailbox: landed counts as done", [d.split(":")[1].strip() for d in done], [f"name {name_act['value']}"])
 check("mailbox: not taken is reported", len(skipped) == 1 and "/reload-plugins" in skipped[0], True)
+
+# One failed chat listing (claude timed out) drops no one as "closed": they wait for the next look.
+real_agents, tidy.agents = tidy.agents, lambda: {}
+done, skipped = tidy.execute(mail, log=lambda s: None)
+check("listing failed: none called closed", any("chat closed" in s for s in skipped), False)
+check("listing failed: still waited for", len(skipped), len(mail))
+tidy.agents = real_agents
+shutil.rmtree(MAILDIR)
 
 # Terminal not running: no AppleScript at all (it would open Terminal).
 osa = []

@@ -215,7 +215,8 @@ end run'''
 
 
 def terminal_running():
-    return any(line.endswith("/Terminal.app/Contents/MacOS/Terminal") for line in run([PS, "-axo", "comm="]).splitlines())
+    """This user's Terminal is open (another login's Terminal would not answer ours)."""
+    return any(line.endswith("/Terminal.app/Contents/MacOS/Terminal") for line in run([PS, "-xo", "comm="]).splitlines())
 
 
 def terminal_ttys():
@@ -437,6 +438,9 @@ def execute(actions, log=print):
         live, left = agents(), []
         for act in pending:
             what = describe(act)
+            if not live:
+                left.append(act)  # the chat list did not load this round: look again, drop no one
+                continue
             if act["sid"] not in live:
                 skipped.append(f"{what} (chat closed)")
                 continue
